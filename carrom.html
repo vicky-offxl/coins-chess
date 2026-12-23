@@ -1,0 +1,237 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Crazy Carrom — Play in Browser</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;font-family:system-ui,Arial,sans-serif;background:#0b2e1f;color:#fff;text-align:center;padding:14px}
+h1{margin:4px 0;font-size:32px}.bolt{color:#facc15}.sub{color:#bbf7d0;font-size:14px;margin:4px 0 10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;margin:8px auto;max-width:600px}
+.pill{background:#14532d;border:1px solid #22c55e55;border-radius:999px;padding:7px 13px;font-weight:700}
+select,button{font-size:16px;padding:10px 14px;border-radius:10px;border:0;font-weight:700}
+select{background:#fff;color:#111}button{background:#16a34a;color:#fff;cursor:pointer}button.alt{background:#334155}button.warn{background:#b91c1c}
+canvas{width:min(94vw,540px);aspect-ratio:1;background:#f5deb3;border-radius:14px;touch-action:none;box-shadow:0 8px 30px #0008}
+input[type=range]{width:min(70vw,340px);height:34px}
+label{font-weight:700}#status{font-size:18px;font-weight:700;min-height:26px;margin:6px}
+.small{color:#bbf7d0;font-size:13px;max-width:600px;margin:10px auto;line-height:1.5}a{color:#facc15}
+</style></head><body>
+<h1><span class="bolt">⚡</span> Crazy Carrom</h1>
+<div class="sub">Play in browser — iPhone &amp; Android. Vs Computer or 2 Players.</div>
+<div class="bar"><span class="pill">🪙 <span id="bal">1000</span></span><span class="pill" id="pot">Pot: 0</span>
+<span class="pill" id="score">You 0 · 0 Computer</span></div>
+<div class="bar">
+<select id="mode"><option value="ai">Vs Computer</option><option value="2p">2 Players</option></select>
+<select id="entry"><option value="0">Free</option><option value="50">50 coins</option><option value="100">100 coins</option><option value="200">200 coins</option></select>
+<button id="newBtn">▶ New Game</button><button id="resignBtn" class="warn">Resign</button>
+</div>
+<canvas id="cv" width="600" height="600"></canvas>
+<div id="status">Choose entry and tap New Game. Drag on board to aim.</div>
+<div class="bar"><label>Striker position</label><input type="range" id="pos" min="130" max="470" value="300"></div>
+<div class="bar"><label>Power</label><input type="range" id="power" min="10" max="100" value="55">
+<button id="shootBtn">🎯 SHOOT</button></div>
+<div class="bar"><button class="alt" id="refill">+1000 free coins</button><a href="index.html">← Crazy Games home</a></div>
+<p class="small">Scoring: white coin 20 pts, black coin 10 pts, queen 50 pts. Queen cover (simplified): after pocketing the queen, pocket any coin on your next shot or the queen returns to centre. Pocket a coin to shoot again. Striker pocketed = foul −10 pts, turn passes. Winner gets 90% of pot (100 + 100 → 180). Virtual coins only — coins have NO cash value. No real-money betting, no purchases, no cash-out.</p>
+<script>
+"use strict";
+var cv=document.getElementById("cv"),ctx=cv.getContext("2d");
+var W=600,M=46,POCKET_R=30,COIN_R=14,STRIKER_R=20;
+var pockets=[[M,M],[W-M,M],[M,W-M],[W-M,W-M]];
+var balance=parseInt(localStorage.getItem("crazyCarromBalance")||"1000",10);if(isNaN(balance))balance=1000;
+var coins=[],striker=null,turn=0,scores=[0,0],started=false,gameOver=false,moving=false;
+var entryFee=0,pot=0,aimAngle=-Math.PI/2,shotPocketed=[],strikerPocketed=false,queenPending=[false,false],queenScored=[false,false];
+function saveBal(){localStorage.setItem("crazyCarromBalance",String(balance));document.getElementById("bal").textContent=balance;}
+function setStatus(t){document.getElementById("status").textContent=t;}
+function names(){return document.getElementById("mode").value==="ai"?["You","Computer"]:["Player 1","Player 2"];}
+function updateBar(){var n=names();document.getElementById("score").textContent=n[0]+" "+scores[0]+" · "+scores[1]+" "+n[1];
+ document.getElementById("pot").textContent="Pot: "+pot+" coins";saveBal();}
+function setupCoins(){
+ coins=[{x:300,y:300,vx:0,vy:0,r:COIN_R,type:"queen",active:true}];
+ var types=[],i;
+ for(i=0;i<9;i++){types.push("white");types.push("black");}
+ var ti=0;
+ for(i=0;i<6;i++){var a=i*Math.PI/3;coins.push({x:300+Math.cos(a)*31,y:300+Math.sin(a)*31,vx:0,vy:0,r:COIN_R,type:types[ti++],active:true});}
+ for(i=0;i<12;i++){var a2=i*Math.PI/6+Math.PI/12;coins.push({x:300+Math.cos(a2)*60,y:300+Math.sin(a2)*60,vx:0,vy:0,r:COIN_R,type:types[ti++],active:true});}
+}
+function resetStriker(){
+ var x=parseFloat(document.getElementById("pos").value);
+ striker={x:x,y:turn===0?W-92:92,vx:0,vy:0,r:STRIKER_R,type:"striker",active:true};
+ aimAngle=turn===0?-Math.PI/2:Math.PI/2;
+}
+function draw(){
+ ctx.clearRect(0,0,W,W);
+ ctx.fillStyle="#8b5a2b";ctx.fillRect(0,0,W,W);
+ ctx.fillStyle="#f5deb3";ctx.fillRect(M-14,M-14,W-2*(M-14),W-2*(M-14));
+ ctx.strokeStyle="#b91c1c";ctx.lineWidth=3;ctx.strokeRect(M,M,W-2*M,W-2*M);
+ ctx.beginPath();ctx.arc(300,300,74,0,7);ctx.stroke();
+ ctx.beginPath();ctx.arc(300,300,34,0,7);ctx.strokeStyle="#14532d";ctx.stroke();
+ [92,W-92].forEach(function(y){ctx.beginPath();ctx.moveTo(130,y);ctx.lineTo(470,y);ctx.strokeStyle="#14532d";ctx.lineWidth=4;ctx.stroke();
+  [130,470].forEach(function(x){ctx.beginPath();ctx.arc(x,y,22,0,7);ctx.strokeStyle="#b91c1c";ctx.lineWidth=3;ctx.stroke();});});
+ pockets.forEach(function(p){ctx.beginPath();ctx.arc(p[0],p[1],POCKET_R,0,7);ctx.fillStyle="#111";ctx.fill();ctx.strokeStyle="#b91c1c";ctx.lineWidth=5;ctx.stroke();});
+ if(started&&!gameOver&&!moving&&striker&&striker.active){
+   var power=parseFloat(document.getElementById("power").value);
+   ctx.beginPath();ctx.moveTo(striker.x,striker.y);
+   ctx.lineTo(striker.x+Math.cos(aimAngle)*(60+power*1.6),striker.y+Math.sin(aimAngle)*(60+power*1.6));
+   ctx.strokeStyle="#16a34a";ctx.lineWidth=5;ctx.setLineDash([10,8]);ctx.stroke();ctx.setLineDash([]);
+ }
+ coins.forEach(function(c){if(!c.active)return;
+   ctx.beginPath();ctx.arc(c.x,c.y,c.r,0,7);
+   ctx.fillStyle=c.type==="queen"?"#dc2626":c.type==="white"?"#fff7e6":"#1f2937";ctx.fill();
+   ctx.strokeStyle="#78350f";ctx.lineWidth=2;ctx.stroke();
+   ctx.beginPath();ctx.arc(c.x,c.y,c.r*0.45,0,7);ctx.strokeStyle=c.type==="black"?"#facc15":"#b45309";ctx.stroke();});
+ if(striker&&striker.active){
+   ctx.beginPath();ctx.arc(striker.x,striker.y,striker.r,0,7);ctx.fillStyle="#facc15";ctx.fill();
+   ctx.strokeStyle="#14532d";ctx.lineWidth=4;ctx.stroke();
+   ctx.fillStyle="#14532d";ctx.font="bold 20px Arial";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("⚡",striker.x,striker.y+1);
+ }
+}
+function allBodies(){var a=coins.filter(function(c){return c.active;});if(striker&&striker.active)a.push(striker);return a;}
+function physicsStep(dt){
+ var bodies=allBodies(),i,j;
+ bodies.forEach(function(b){
+   b.x+=b.vx*dt;b.y+=b.vy*dt;
+   var f=Math.pow(0.35,dt);b.vx*=f;b.vy*=f;
+   if(Math.hypot(b.vx,b.vy)<4){b.vx=0;b.vy=0;}
+   if(b.x<M+b.r){b.x=M+b.r;b.vx=Math.abs(b.vx)*0.82;}
+   if(b.x>W-M-b.r){b.x=W-M-b.r;b.vx=-Math.abs(b.vx)*0.82;}
+   if(b.y<M+b.r){b.y=M+b.r;b.vy=Math.abs(b.vy)*0.82;}
+   if(b.y>W-M-b.r){b.y=W-M-b.r;b.vy=-Math.abs(b.vy)*0.82;}
+ });
+ for(i=0;i<bodies.length;i++)for(j=i+1;j<bodies.length;j++){
+   var a=bodies[i],b=bodies[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy),min=a.r+b.r;
+   if(d>0&&d<min){
+     var nx=dx/d,ny=dy/d,overlap=(min-d)/2;
+     a.x-=nx*overlap;a.y-=ny*overlap;b.x+=nx*overlap;b.y+=ny*overlap;
+     var ma=a.type==="striker"?2.2:1,mb=b.type==="striker"?2.2:1;
+     var p=2*(a.vx*nx+a.vy*ny-b.vx*nx-b.vy*ny)/(ma+mb);
+     a.vx-=p*mb*nx;a.vy-=p*mb*ny;b.vx+=p*ma*nx;b.vy+=p*ma*ny;
+     a.vx*=0.96;a.vy*=0.96;b.vx*=0.96;b.vy*=0.96;
+   }
+ }
+ bodies.forEach(function(b){
+   pockets.forEach(function(p){
+     if(b.active&&Math.hypot(b.x-p[0],b.y-p[1])<POCKET_R-4){
+       b.active=false;b.vx=0;b.vy=0;
+       if(b.type==="striker")strikerPocketed=true;else shotPocketed.push(b);
+     }
+   });
+ });
+}
+var lastT=0;
+function animate(t){
+ if(!moving)return;
+ var dt=Math.min(0.033,(t-lastT)/1000||0.016);lastT=t;
+ for(var s=0;s<3;s++)physicsStep(dt/3);
+ draw();
+ var anyMoving=allBodies().some(function(b){return Math.hypot(b.vx,b.vy)>0;});
+ if(anyMoving)requestAnimationFrame(animate);
+ else{moving=false;resolveShot();}
+}
+function shoot(){
+ if(!started||gameOver||moving)return;
+ if(document.getElementById("mode").value==="ai"&&turn===1)return;
+ doShoot();
+}
+function doShoot(){
+ var power=parseFloat(document.getElementById("power").value);
+ var speed=260+power*8.5;
+ striker.vx=Math.cos(aimAngle)*speed;striker.vy=Math.sin(aimAngle)*speed;
+ shotPocketed=[];strikerPocketed=false;moving=true;lastT=performance.now();
+ setStatus("Shot!");requestAnimationFrame(animate);
+}
+function finish(winner,reason){
+ gameOver=true;var msg=reason;
+ if(entryFee>0){
+   if(winner===-1){balance+=entryFee;msg+=" Entry "+entryFee+" refunded.";}
+   else{var prize=Math.floor(pot*0.9);
+     if(winner===0){balance+=prize;msg+=" You win "+prize+" coins! 🏆";}
+     else if(document.getElementById("mode").value==="2p"){balance+=prize;msg+=" "+names()[1]+" wins "+prize+" coins (shared wallet). 🏆";}
+     else msg+=" Computer wins the pot.";}
+ }
+ pot=0;updateBar();draw();setStatus(msg);
+}
+function resolveShot(){
+ var n=names(),pts=0,gotCoin=false,gotQueen=false;
+ shotPocketed.forEach(function(c){
+   if(c.type==="queen")gotQueen=true;
+   else{gotCoin=true;pts+=c.type==="white"?20:10;}
+ });
+ scores[turn]+=pts;
+ var msg="";
+ if(gotQueen){queenPending[turn]=true;msg+="Queen pocketed! Cover it next shot. ";}
+ if(queenPending[turn]&&!gotQueen&&shotPocketed.length===0){
+   // failed cover only if this was the cover shot: queenPending was set on a previous shot
+ }
+ if(queenPending[turn]&&gotCoin&&!gotQueen){
+   queenPending[turn]=false;queenScored[turn]=true;scores[turn]+=50;msg+="Queen covered +50! ";
+ } else if(queenPending[turn]&&!gotCoin&&!gotQueen){
+   queenPending[turn]=false;
+   coins.forEach(function(c){if(c.type==="queen"&&!c.active){c.active=true;c.x=300;c.y=300;c.vx=0;c.vy=0;}});
+   msg+="Queen not covered — back to centre. ";
+ }
+ if(pts)msg+="+"+pts+" pts. ";
+ if(strikerPocketed){scores[turn]-=10;msg+="Foul! Striker pocketed −10. ";}
+ updateBar();
+ var remaining=coins.some(function(c){return c.active;});
+ if(!remaining){
+   var winner=scores[0]===scores[1]?-1:(scores[0]>scores[1]?0:1);
+   finish(winner,(winner===-1?"Draw! ":names()[winner]+" wins ")+scores[0]+"–"+scores[1]+". "+msg);
+   return;
+ }
+ var again=(gotCoin||gotQueen)&&!strikerPocketed;
+ if(!again)turn=1-turn;
+ resetStriker();draw();
+ setStatus(msg+n[turn]+" to shoot"+(again?" again":"")+". Drag to aim.");
+ if(document.getElementById("mode").value==="ai"&&turn===1&&!gameOver)setTimeout(aiShoot,700);
+}
+function aiShoot(){
+ if(gameOver||moving||turn!==1)return;
+ var active=coins.filter(function(c){return c.active;});if(!active.length)return;
+ var best=null,bestScore=1e18;
+ active.forEach(function(c){pockets.forEach(function(p){
+   var d=Math.hypot(c.x-p[0],c.y-p[1]);if(d<bestScore){bestScore=d;best={coin:c,pocket:p};}
+ });});
+ var c=best.coin,p=best.pocket;
+ var dx=c.x-p[0],dy=c.y-p[1],d=Math.hypot(dx,dy)||1;
+ var ghostX=c.x+dx/d*(COIN_R+STRIKER_R),ghostY=c.y+dy/d*(COIN_R+STRIKER_R);
+ var sx=Math.max(130,Math.min(470,ghostX));
+ document.getElementById("pos").value=sx;resetStriker();
+ aimAngle=Math.atan2(ghostY-striker.y,ghostX-striker.x)+(Math.random()-0.5)*0.045;
+ document.getElementById("power").value=45+Math.random()*35;
+ draw();setTimeout(doShoot,450);
+}
+function canvasPos(e){
+ var rect=cv.getBoundingClientRect();
+ var t=e.touches&&e.touches[0]?e.touches[0]:e;
+ return {x:(t.clientX-rect.left)*W/rect.width,y:(t.clientY-rect.top)*W/rect.height};
+}
+var dragging=false;
+function aimFrom(e){
+ if(!started||gameOver||moving||!striker)return;
+ if(document.getElementById("mode").value==="ai"&&turn===1)return;
+ var p=canvasPos(e),dx=p.x-striker.x,dy=p.y-striker.y,d=Math.hypot(dx,dy);
+ if(d>12){aimAngle=Math.atan2(dy,dx);
+   document.getElementById("power").value=Math.max(10,Math.min(100,d/3.4));draw();}
+}
+cv.addEventListener("touchstart",function(e){dragging=true;aimFrom(e);e.preventDefault();},{passive:false});
+cv.addEventListener("touchmove",function(e){if(dragging)aimFrom(e);e.preventDefault();},{passive:false});
+cv.addEventListener("touchend",function(e){dragging=false;e.preventDefault();},{passive:false});
+cv.addEventListener("mousedown",function(e){dragging=true;aimFrom(e);});
+cv.addEventListener("mousemove",function(e){if(dragging)aimFrom(e);});
+window.addEventListener("mouseup",function(){dragging=false;});
+document.getElementById("pos").addEventListener("input",function(){if(!moving&&striker){striker.x=parseFloat(this.value);draw();}});
+document.getElementById("power").addEventListener("input",draw);
+document.getElementById("shootBtn").addEventListener("click",shoot);
+document.getElementById("newBtn").addEventListener("click",function(){
+ entryFee=parseInt(document.getElementById("entry").value,10);
+ if(entryFee>balance){setStatus("Not enough coins. Tap +1000 free coins.");return;}
+ balance-=entryFee;pot=entryFee*2;scores=[0,0];turn=0;started=true;gameOver=false;moving=false;
+ queenPending=[false,false];queenScored=[false,false];
+ setupCoins();resetStriker();updateBar();draw();
+ setStatus(names()[0]+" to shoot. Slide striker, drag to aim, tap SHOOT.");
+});
+document.getElementById("resignBtn").addEventListener("click",function(){
+ if(!started||gameOver)return;
+ var loser=document.getElementById("mode").value==="ai"?0:turn;
+ finish(1-loser,names()[loser]+" resigned.");
+});
+document.getElementById("refill").addEventListener("click",function(){balance+=1000;saveBal();setStatus("1000 free virtual coins added.");});
+setupCoins();resetStriker();updateBar();draw();
+</script></body></html>

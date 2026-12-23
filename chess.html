@@ -1,0 +1,218 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Crazy Chess — Play in Browser</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;font-family:system-ui,Arial,sans-serif;background:#0b2e1f;color:#fff;text-align:center;padding:14px}
+h1{margin:4px 0;font-size:32px}.bolt{color:#facc15}.sub{color:#bbf7d0;font-size:14px;margin:4px 0 10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;margin:8px auto;max-width:560px}
+.pill{background:#14532d;border:1px solid #22c55e55;border-radius:999px;padding:7px 13px;font-weight:700}
+select,button{font-size:16px;padding:10px 14px;border-radius:10px;border:0;font-weight:700}
+select{background:#fff;color:#111}button{background:#16a34a;color:#fff;cursor:pointer}button.alt{background:#334155}button.warn{background:#b91c1c}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,520px);aspect-ratio:1;margin:10px auto;border:6px solid #78350f;border-radius:8px;overflow:hidden;touch-action:manipulation}
+.sq{display:flex;align-items:center;justify-content:center;font-size:clamp(26px,8.5vw,46px);cursor:pointer;user-select:none;position:relative;line-height:1}
+.light{background:#f0d9b5}.dark{background:#739552}.sel{box-shadow:inset 0 0 0 4px #facc15}.last{box-shadow:inset 0 0 0 4px #38bdf8}
+.dot:after{content:"";position:absolute;width:26%;height:26%;border-radius:50%;background:#14532d88}
+.cap{box-shadow:inset 0 0 0 4px #ef4444}.w{color:#fff;text-shadow:0 1px 2px #000,0 0 2px #000}.b{color:#111;text-shadow:0 1px 1px #fff8}
+#status{font-size:18px;font-weight:700;min-height:26px;margin:6px}.captured{font-size:22px;min-height:28px;letter-spacing:2px}
+.small{color:#bbf7d0;font-size:13px;max-width:560px;margin:10px auto;line-height:1.5}a{color:#facc15}
+</style></head><body>
+<h1><span class="bolt">⚡</span> Crazy Chess</h1>
+<div class="sub">Play in browser — iPhone &amp; Android. Vs Computer or 2 Players.</div>
+<div class="bar"><span class="pill">🪙 <span id="bal">1000</span> coins</span><span class="pill" id="pot">Pot: 0</span></div>
+<div class="bar">
+<select id="mode"><option value="ai">Vs Computer</option><option value="2p">2 Players</option></select>
+<select id="entry"><option value="0">Free</option><option value="50">50 coins</option><option value="100">100 coins</option><option value="200">200 coins</option></select>
+<button id="newBtn">▶ New Game</button><button id="resignBtn" class="warn">Resign</button>
+</div>
+<div class="captured" id="capByWhite" title="Captured by White"></div>
+<div id="board"></div>
+<div class="captured" id="capByBlack" title="Captured by Black"></div>
+<div id="status">Choose entry and tap New Game.</div>
+<div class="bar"><button class="alt" id="refill">+1000 free coins</button><a href="index.html">← Crazy Games home</a></div>
+<p class="small">Virtual coins only — coins have NO cash value. No real-money betting, no purchases, no cash-out. Winner gets 90% of the pot (100 + 100 → 180). Draw refunds entry. Pawns auto-promote to Queen.</p>
+<script>
+"use strict";
+var GLYPH={k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"};
+var VAL={p:100,n:320,b:330,r:500,q:900,k:20000};
+var balance=parseInt(localStorage.getItem("crazyChessBalance")||"1000",10);
+if(isNaN(balance))balance=1000;
+var board,turn,castling,ep,half,selected,legalCache,gameOver,entryFee,pot,lastMove,capturedByWhite,capturedByBlack,started=false;
+function saveBal(){localStorage.setItem("crazyChessBalance",String(balance));document.getElementById("bal").textContent=balance;}
+function idx(r,c){return r*8+c;} function rc(i){return [Math.floor(i/8),i%8];}
+function inside(r,c){return r>=0&&r<8&&c>=0&&c<8;}
+function opp(c){return c==="w"?"b":"w";}
+function startPos(){
+ board=new Array(64).fill(null);
+ var back=["r","n","b","q","k","b","n","r"];
+ for(var c=0;c<8;c++){board[idx(0,c)]={t:back[c],c:"b"};board[idx(1,c)]={t:"p",c:"b"};board[idx(6,c)]={t:"p",c:"w"};board[idx(7,c)]={t:back[c],c:"w"};}
+ turn="w";castling={wK:true,wQ:true,bK:true,bQ:true};ep=-1;half=0;selected=-1;legalCache=[];gameOver=false;lastMove=null;
+ capturedByWhite=[];capturedByBlack=[];
+}
+function cloneState(){return {board:board.map(function(p){return p?{t:p.t,c:p.c}:null;}),turn:turn,castling:Object.assign({},castling),ep:ep,half:half};}
+function restore(s){board=s.board;turn=s.turn;castling=s.castling;ep=s.ep;half=s.half;}
+function findKing(color){for(var i=0;i<64;i++){var p=board[i];if(p&&p.t==="k"&&p.c===color)return i;}return -1;}
+function attacked(sq,by){
+ var r=rc(sq)[0],c=rc(sq)[1],i,p;
+ var pd=by==="w"?1:-1; // a white pawn attacking sq sits one row below sq
+ var pr=r+pd;
+ [c-1,c+1].forEach(function(pc){if(inside(pr,pc)){p=board[idx(pr,pc)];if(p&&p.c===by&&p.t==="p")i=1;}});
+ if(i)return true;
+ var kn=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+ for(var k=0;k<kn.length;k++){var nr=r+kn[k][0],nc=c+kn[k][1];if(inside(nr,nc)){p=board[idx(nr,nc)];if(p&&p.c===by&&p.t==="n")return true;}}
+ for(var dr=-1;dr<=1;dr++)for(var dc=-1;dc<=1;dc++){if(!dr&&!dc)continue;var kr=r+dr,kc=c+dc;if(inside(kr,kc)){p=board[idx(kr,kc)];if(p&&p.c===by&&p.t==="k")return true;}}
+ var dirs=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+ for(var d=0;d<8;d++){var rr=r,cc=c;while(true){rr+=dirs[d][0];cc+=dirs[d][1];if(!inside(rr,cc))break;p=board[idx(rr,cc)];if(p){if(p.c===by){var diag=d>=4;if(p.t==="q"||(diag&&p.t==="b")||(!diag&&p.t==="r"))return true;}break;}}}
+ return false;
+}
+function pseudoMoves(color){
+ var moves=[];
+ for(var i=0;i<64;i++){var p=board[i];if(!p||p.c!==color)continue;var r=rc(i)[0],c=rc(i)[1];
+  function add(to,extra){var m={from:i,to:to};if(extra)Object.assign(m,extra);moves.push(m);}
+  if(p.t==="p"){
+   var dir=color==="w"?-1:1,startRow=color==="w"?6:1,promoRow=color==="w"?0:7;
+   if(inside(r+dir,c)&&!board[idx(r+dir,c)]){add(idx(r+dir,c),{promo:r+dir===promoRow});
+     if(r===startRow&&!board[idx(r+2*dir,c)])add(idx(r+2*dir,c),{double:true});}
+   [-1,1].forEach(function(dc){var nr=r+dir,nc=c+dc;if(!inside(nr,nc))return;var to=idx(nr,nc),q=board[to];
+     if(q&&q.c!==color)add(to,{promo:nr===promoRow});
+     else if(to===ep)add(to,{epCapture:true});});
+  } else if(p.t==="n"||p.t==="k"){
+   var offs=p.t==="n"?[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]:[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+   offs.forEach(function(o){var nr=r+o[0],nc=c+o[1];if(!inside(nr,nc))return;var q=board[idx(nr,nc)];if(!q||q.c!==color)add(idx(nr,nc));});
+   if(p.t==="k"){
+     var home=color==="w"?7:0;
+     if(r===home&&c===4&&!attacked(i,opp(color))){
+       if(castling[color+"K"]&&!board[idx(home,5)]&&!board[idx(home,6)]&&board[idx(home,7)]&&board[idx(home,7)].t==="r"&&!attacked(idx(home,5),opp(color))&&!attacked(idx(home,6),opp(color)))add(idx(home,6),{castle:"K"});
+       if(castling[color+"Q"]&&!board[idx(home,3)]&&!board[idx(home,2)]&&!board[idx(home,1)]&&board[idx(home,0)]&&board[idx(home,0)].t==="r"&&!attacked(idx(home,3),opp(color))&&!attacked(idx(home,2),opp(color)))add(idx(home,2),{castle:"Q"});
+     }
+   }
+  } else {
+   var dirs=p.t==="b"?[[1,1],[1,-1],[-1,1],[-1,-1]]:p.t==="r"?[[1,0],[-1,0],[0,1],[0,-1]]:[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+   dirs.forEach(function(d){var nr=r,nc=c;while(true){nr+=d[0];nc+=d[1];if(!inside(nr,nc))break;var q=board[idx(nr,nc)];if(!q)add(idx(nr,nc));else{if(q.c!==color)add(idx(nr,nc));break;}}});
+  }
+ }
+ return moves;
+}
+function applyMove(m){
+ var p=board[m.from],captured=board[m.to]||null;
+ if(m.epCapture){var capSq=idx(rc(m.from)[0],rc(m.to)[1]);captured=board[capSq];board[capSq]=null;}
+ board[m.to]=m.promo?{t:"q",c:p.c}:p;board[m.from]=null;
+ if(m.castle){var home=p.c==="w"?7:0;
+   if(m.castle==="K"){board[idx(home,5)]=board[idx(home,7)];board[idx(home,7)]=null;}
+   else{board[idx(home,3)]=board[idx(home,0)];board[idx(home,0)]=null;}}
+ if(p.t==="k"){castling[p.c+"K"]=false;castling[p.c+"Q"]=false;}
+ if(m.from===idx(7,7)||m.to===idx(7,7))castling.wK=false;
+ if(m.from===idx(7,0)||m.to===idx(7,0))castling.wQ=false;
+ if(m.from===idx(0,7)||m.to===idx(0,7))castling.bK=false;
+ if(m.from===idx(0,0)||m.to===idx(0,0))castling.bQ=false;
+ ep=m.double?idx((rc(m.from)[0]+rc(m.to)[0])/2,rc(m.from)[1]):-1;
+ half=(p.t==="p"||captured)?0:half+1;
+ turn=opp(turn);
+ return captured;
+}
+function legalMoves(color){
+ return pseudoMoves(color).filter(function(m){
+   var s=cloneState();applyMove(m);
+   var ok=!attacked(findKing(color),opp(color));restore(s);return ok;
+ });
+}
+function evaluate(){ // from White perspective
+ var score=0;
+ for(var i=0;i<64;i++){var p=board[i];if(!p)continue;var r=rc(i)[0],c=rc(i)[1];
+  var bonus=0;
+  if(p.t==="p")bonus=(p.c==="w"?(6-r):(r-1))*6;
+  if(p.t==="n"||p.t==="b")bonus=(3.5-Math.abs(3.5-c))*(3.5-Math.abs(3.5-r))*2;
+  var v=VAL[p.t]+bonus;score+=p.c==="w"?v:-v;}
+ return score;
+}
+function search(depth,alpha,beta){
+ var moves=legalMoves(turn);
+ if(moves.length===0){if(attacked(findKing(turn),opp(turn)))return turn==="w"?-100000-depth:100000+depth;return 0;}
+ if(depth===0)return evaluate();
+ moves.sort(function(a,b){return (board[b.to]?VAL[board[b.to].t]:0)-(board[a.to]?VAL[board[a.to].t]:0);});
+ var i,s,v;
+ if(turn==="w"){var best=-Infinity;for(i=0;i<moves.length;i++){s=cloneState();applyMove(moves[i]);v=search(depth-1,alpha,beta);restore(s);best=Math.max(best,v);alpha=Math.max(alpha,v);if(beta<=alpha)break;}return best;}
+ var best2=Infinity;for(i=0;i<moves.length;i++){s=cloneState();applyMove(moves[i]);v=search(depth-1,alpha,beta);restore(s);best2=Math.min(best2,v);beta=Math.min(beta,v);if(beta<=alpha)break;}return best2;
+}
+function aiMove(){
+ var moves=legalMoves("b");if(!moves.length)return null;
+ var best=null,bestScore=Infinity;
+ moves.forEach(function(m){var s=cloneState();applyMove(m);var v=search(1,-Infinity,Infinity)+Math.random()*8;restore(s);if(v<bestScore){bestScore=v;best=m;}});
+ return best;
+}
+function render(){
+ var el=document.getElementById("board");el.innerHTML="";
+ var targets={};legalCache.forEach(function(m){targets[m.to]=m;});
+ for(var i=0;i<64;i++){var r=rc(i)[0],c=rc(i)[1],p=board[i];
+  var d=document.createElement("div");
+  d.className="sq "+(((r+c)%2===0)?"light":"dark");
+  if(i===selected)d.className+=" sel";
+  if(lastMove&&(i===lastMove.from||i===lastMove.to))d.className+=" last";
+  if(targets[i])d.className+=board[i]?" cap":" dot";
+  if(p){d.textContent=GLYPH[p.t];d.className+=" "+p.c;}
+  (function(sq){d.addEventListener("click",function(){tap(sq);});})(i);
+  el.appendChild(d);
+ }
+ document.getElementById("capByWhite").textContent=capturedByWhite.map(function(t){return GLYPH[t];}).join("");
+ document.getElementById("capByBlack").textContent=capturedByBlack.map(function(t){return GLYPH[t];}).join("");
+ document.getElementById("pot").textContent="Pot: "+pot+" coins";
+ saveBal();
+}
+function setStatus(t){document.getElementById("status").textContent=t;}
+function finish(winner,reason){
+ gameOver=true;selected=-1;legalCache=[];
+ var msg=reason;
+ if(entryFee>0){
+   if(winner==="draw"){balance+=entryFee;msg+=" Entry "+entryFee+" refunded.";}
+   else if(winner==="w"||(winner==="b"&&document.getElementById("mode").value==="2p")){
+     var prize=Math.floor(pot*0.9);
+     if(winner==="w"){balance+=prize;msg+=" You win "+prize+" coins! 🏆";}
+     else msg+=" Black wins "+prize+" coins (shared wallet). 🏆";
+   } else msg+=" Computer wins the pot.";
+ }
+ pot=0;render();setStatus(msg);
+}
+function afterMove(mover){
+ var moves=legalMoves(turn);
+ var inCheck=attacked(findKing(turn),opp(turn));
+ if(moves.length===0){
+   if(inCheck)finish(mover,"Checkmate! "+(mover==="w"?"White":"Black")+" wins.");
+   else finish("draw","Stalemate — draw.");
+   return;
+ }
+ if(half>=100){finish("draw","Draw by 50-move rule.");return;}
+ render();
+ setStatus((turn==="w"?"White":"Black")+" to move"+(inCheck?" — check!":"")+".");
+ if(!gameOver&&document.getElementById("mode").value==="ai"&&turn==="b"){
+   setStatus("Computer is thinking…");
+   setTimeout(function(){if(gameOver)return;var m=aiMove();if(m)doMove(m);},350);
+ }
+}
+function doMove(m){
+ var mover=turn;var captured=applyMove(m);lastMove=m;selected=-1;legalCache=[];
+ if(captured){if(mover==="w")capturedByWhite.push(captured.t);else capturedByBlack.push(captured.t);}
+ afterMove(mover);
+}
+function tap(sq){
+ if(!started||gameOver)return;
+ if(document.getElementById("mode").value==="ai"&&turn==="b")return;
+ var m=null;legalCache.forEach(function(x){if(x.to===sq)m=x;});
+ if(selected>=0&&m){doMove(m);return;}
+ var p=board[sq];
+ if(p&&p.c===turn){selected=sq;legalCache=legalMoves(turn).filter(function(x){return x.from===sq;});}
+ else{selected=-1;legalCache=[];}
+ render();
+}
+document.getElementById("newBtn").addEventListener("click",function(){
+ entryFee=parseInt(document.getElementById("entry").value,10);
+ if(entryFee>balance){setStatus("Not enough coins. Tap +1000 free coins.");return;}
+ balance-=entryFee;pot=entryFee*2;started=true;startPos();render();
+ setStatus("White to move. Tap a piece, then tap a highlighted square.");
+});
+document.getElementById("resignBtn").addEventListener("click",function(){
+ if(!started||gameOver)return;
+ var loser=document.getElementById("mode").value==="ai"?"w":turn;
+ finish(opp(loser),(loser==="w"?"White":"Black")+" resigned.");
+});
+document.getElementById("refill").addEventListener("click",function(){balance+=1000;saveBal();setStatus("1000 free virtual coins added.");});
+startPos();pot=0;entryFee=0;render();
+</script></body></html>
